@@ -1,0 +1,222 @@
+---
+title: "FEEDMe: Differential MACS Analysis"
+author: "Stephanie M.G. Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+This script performs mixed effects model to examine if fecal monosaccharides change statistically over time and creates model visualizations. Model visualizations are combined with a previous NMDS figure to create a multi-panel figure ready for publication.
+
+## INPUT
+- **FEEDMe_MACS_formatted_Feb_2026.xlsx**: Various Formats of unadjusted fecal MAC data
+  1. All Replicates - long
+  2. Replicates Avg - long
+  3. Replicates Avg - Wide
+  4. Changes - long
+- **FEEDMe_MACS_Covariates.csv**: habitual fiber intake (FFQ) and BMI at baseline 
+
+## OUTPUT
+- **MACS_LME_Change_Over_Time.png**, single figure
+- **MACS_NMDS_LME_Multipanel.jpg**, multi-panel, publication ready
+
+Load packages
+```{r}
+library(readxl); library(dplyr); library(purrr);library(tidyr); library(vegan); library(nlme); library(lmerTest)
+library(ggplot2); library(ggrepel); library(ggpubr); library(ggeffects); library(emmeans)
+```
+
+Load data
+```{r}
+macs = read_xlsx("../data/FEEDMe_MACS_formatted_Feb_2026.xlsx", sheet = 2)
+
+covar = read.csv("../data/FEEDMe_MACS_Covariates.csv")
+
+# Load in previous NMDS plot
+nmds = readRDS("../images/NMDS_Fecal_MACS.rds")
+
+# Time colors
+time_cols = c(
+  Baseline = "#EABE7B",
+  Intervention = "#659B5E",
+  Followup = "#744253")
+```
+
+### Tranform Data
+Pivot data column so that it is in the right format for looped modelling then prepare numerical transformations to columns.
+  - Galactose, untransformed
+  - Allose, contains zero so add half the minimum value to each before log transformation
+  - log transform everything else.
+```{r}
+macs_long = macs %>%
+  # Filter out non-compliant individuals
+  filter(!subject %in% c(10018, 10024)) %>%
+  # Keep relevant columns so pivot occurs correctly
+  select(c(subject, time, Compound, mean_conc_final)) %>%
+  mutate(time = factor(time, levels = c("Baseline", "Intervention", "Followup"))) %>%
+    group_by(Compound) %>%
+  mutate(mean_conc_transformed = case_when(
+      Compound == "Galactose" ~ mean_conc_final,
+      Compound == "Allose" ~ log(mean_conc_final +
+        min(mean_conc_final[mean_conc_final > 0], na.rm = TRUE) / 2), 
+      TRUE ~ log(mean_conc_final))) %>%
+  ungroup() %>%
+  # Merge covariate data
+  left_join(covar)
+```
+
+
+### Run mixed effects modelling loop
+```{r}
+model_results = macs_long %>%
+  group_by(Compound) %>%
+  nest() %>%
+  # Apply model to each compound in the list
+  mutate(
+    model = map(data, ~ lmerTest::lmer(mean_conc_transformed ~ time + bmi + DT_FIBE_per1000kcal + (1 | subject), data = .x)),
+    tidy  = map(model, broom.mixed::tidy)) %>%
+  unnest(tidy) %>%
+  # Apply FDR Correction
+  group_by(term) %>%
+  mutate(p_adj = p.adjust(p.value, method = "fdr"))
+```
+
+```{r}
+model_results %>% filter(term == "timeIntervention") %>% filter(p_adj < 0.05)
+model_results %>% filter(term == "timeFollowup") %>% filter(p_adj < 0.05)
+```
+
+### Isolate models of interest
+```{r}
+arabinose_df = macs_long %>% filter(Compound == "Arabinose") 
+  arabinose_model = lme(mean_conc_transformed ~ time+  bmi + DT_FIBE_per1000kcal, random = ~1|subject, data = arabinose_df)
+  
+xylose_df = macs_long %>% filter(Compound == "Xylose") 
+  xylose_model = lme(mean_conc_transformed ~ time + bmi + DT_FIBE_per1000kcal, random = ~1|subject, data = xylose_df)
+  
+GlcNAc_df = macs_long %>% filter(Compound == "GlcNAc") 
+  GlcNAc_model = lmer(mean_conc_transformed ~ time +  bmi + DT_FIBE_per1000kcal+ (1 | subject), data = GlcNAc_df)
+```
+
+Create predictions for data viz
+```{r}
+arabinose_pred = ggpredict(arabinose_model, terms = "time") %>% mutate(Compound = "Arabinose") %>% filter(!x == "NA")
+xylose_pred = ggpredict(xylose_model, terms = "time") %>% mutate(Compound = "Xylose") %>% filter(!x == "NA")
+GlcNAc_pred = ggpredict(GlcNAc_model, terms = "time") %>% mutate(Compound = "GlcNAc")%>% filter(!x == "NA")
+```
+
+Combine model output
+```{r}
+merge_pred = bind_rows(arabinose_pred, xylose_pred, GlcNAc_pred) %>%
+  rename(time = x) %>%
+  as_tibble() %>%
+  # Back-transform (assuming log model)
+  dplyr::mutate(
+    predicted = base::exp(predicted),
+    conf.low  = base::exp(conf.low),
+    conf.high = base::exp(conf.high))
+```
+
+### Comparisions
+Let's pull out contrasts for models where the monosaccharide was shown to differ.
+```{r}
+# Create function to show comparisons
+get_time_comparisons = function(model, compound) {
+  emmeans(model, ~ time) %>%
+    contrast(
+      method = "trt.vs.ctrl",
+      ref = 1,
+      adjust = "dunnett") %>%
+    summary(infer = TRUE) %>%
+    as_tibble() %>%
+    mutate(Compound = compound)
+}
+
+# Merge dataframes
+comparisons_df = bind_rows(
+  get_time_comparisons(arabinose_model, "Arabinose"),
+  get_time_comparisons(xylose_model, "Xylose"),
+  get_time_comparisons(GlcNAc_model, "GlcNAc"))
+```
+
+Have the baseline to intervention effect sizes in-text
+```{r}
+merge_diff = merge_pred %>%
+  select(Compound, group, time, predicted) %>%
+  pivot_wider(
+    names_from = time,
+    values_from = predicted) %>%
+  mutate(
+    difference = Intervention - Baseline,
+     fold_change = Intervention / Baseline)
+
+merge_diff
+```
+
+### Create annotation data
+```{r}
+annotation_df = comparisons_df %>%
+  mutate(
+    group1 = "Baseline",
+    group2 = case_when(
+      str_detect(contrast, "Intervention") ~ "Intervention",
+      str_detect(contrast, "Followup") ~ "Followup"),
+    p.adj.signif = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01  ~ "**",
+      p.value < 0.05  ~ "*",
+      TRUE ~ "ns")) %>%
+  left_join(merge_pred %>%
+      group_by(Compound) %>%
+      summarise(
+        ymax = max(conf.high, na.rm = TRUE),
+        ymin = min(conf.low, na.rm = TRUE),
+        .groups = "drop"),
+    by = "Compound") %>%
+  group_by(Compound) %>%
+  mutate(y.position = ymax + (ymax - ymin) * row_number() * 0.15) %>%
+  ungroup()
+```
+
+
+### Create plot with annotations
+```{r}
+model_plot = ggplot(merge_pred, aes(x = time, y = predicted, group = 1)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(aes(color = time), size = 2.5) +
+  geom_errorbar(
+    aes(ymin = conf.low, ymax = conf.high),
+    width = 0.1) +
+  facet_wrap(~ Compound,  nrow = 2, ncol = 2, scales = "free_y") +
+  theme_bw(base_size = 12) +
+  scale_color_manual(values = time_cols) +
+  labs(y = "Mean Conc. (mg/mg)",
+         x = NULL,
+       title = "B)") + 
+  theme(legend.position = "none",
+        plot.title.position = "plot") +
+  # Add the annotation data
+  stat_pvalue_manual(
+    annotation_df,
+    label = "p.adj.signif",
+    xmin = "group1",
+    xmax = "group2",
+    y.position = "y.position",
+    tip.length = 0.01,
+    hide.ns = FALSE) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0.05, 0.15))) 
+
+ggsave(model_plot, filename = paste0("../images/MACS_LME_Change_Over_Time.png"), dpi = 300, 
+       units = "in", width = 6.5, height = 6)
+```
+
+
+### Combine NMDS and significant LME model plots for publication-ready figure
+```{r}
+combined = ggarrange(nmds, model_plot, nrow =2, heights =  c(0.45, 0.55))
+
+ggsave(combined, filename = paste0("../images/MACS_NMDS_LME_Multipanel.jpg"), dpi = 300, 
+       units = "in", width = 6.5, height = 7)
+```
+

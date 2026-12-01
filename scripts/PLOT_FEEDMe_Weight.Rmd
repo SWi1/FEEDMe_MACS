@@ -1,0 +1,119 @@
+---
+title: "FEEDMe Weight Changes"
+author: "Stephanie M.G. Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+This script loads anthropometric data and creates the supplementary plot of weight changes over time. 
+
+### INPUT
+- **Data_Anthropometrics Study Visits_FEEDMe_250824_260522_FINAL.xlsx**
+
+### OUTPUzt
+- **weight_plot.jpg**
+
+## SCRIPTS
+Load packages
+```{r message = FALSE}
+library(dplyr); library(readxl); library(tidyr); library(car); library(ggResidpanel)
+```
+
+Load data files
+```{r}
+weight = read_xlsx("../data/Data_Anthropometrics Study Visits_FEEDMe_250824_260522_FINAL.xlsx", sheet = 1) %>%
+  rename(subject =  Study_ID) %>%
+  mutate(subject = as.integer(subject))
+```
+
+### Reformat to long
+Create a long version of body weight over time so we can put this into a model and also plot.
+```{r}
+bw_long = weight %>%
+  select(subject, Weight_D15_kg, Weight_D33_kg, Weight_D49_kg) %>%
+  # Make sure weights are all numeric
+  mutate(across(c(Weight_D15_kg, Weight_D33_kg, Weight_D49_kg), as.numeric)) %>%
+  pivot_longer(
+    cols = starts_with("Weight_"),
+    names_to = "time",
+    values_to = "BW_kg") %>%
+  mutate(time = dplyr::recode(time,
+            Weight_D15_kg = "Baseline",
+            Weight_D33_kg = "Intervention",
+            Weight_D49_kg = "Follow-up"),
+         time = factor(time, levels = c("Baseline", "Intervention", "Follow-up")))
+```
+
+### Weight Modelling
+```{r}
+bw_model = lmer(BW_kg ~ time + (1 | subject), data = bw_long,
+  REML = TRUE)
+
+# Overall test of time
+Anova(bw_model)
+
+# Estimated mean weight at each time point
+emmeans(bw_model, ~ time)
+
+# Pairwise comparisons between time points
+pairs(emmeans(bw_model, ~ time), adjust = "holm")
+```
+
+### PLOT of BW over time
+```{r}
+# Time colors
+time_cols = c(Baseline = "#EABE7B",
+              Intervention = "#659B5E",
+              "Follow-up" = "#744253")
+
+ggplot(bw_long, aes(x = time, y = BW_kg, group = subject)) +
+  geom_line(alpha = 0.2) +
+  geom_point(aes(color = time), alpha = 0.5) +
+  stat_summary(aes(group = 1),
+    fun = mean,
+    geom = "line",
+    linewidth = 1.2,
+    color = "black") +
+  stat_summary(aes(group = 1),
+    fun = mean,
+    geom = "point",
+    size = 4, shape =18,
+    color = "black") +
+  stat_summary(aes(group = 1),
+    fun.data = mean_sdl,
+    fun.args = list(mult = 1),
+    geom = "errorbar",
+    width = 0.2,
+    linewidth = 0.8,
+    color = "black") +
+  scale_y_continuous(limits = c(40, 120), breaks = seq(40, 120, by = 20)) +
+  scale_color_manual(values = time_cols) +
+  labs(x = NULL, y = "Body weight (kg)", color = "Time point") +
+  theme_bw() +
+  theme(legend.position = "none",
+    text = element_text(size = 12, family = "Helvetica"))
+
+ggsave("../images/weight_plot.jpg", width = 6.5, height = 6.5, units = "in", dpi =300)
+```
+
+### BW Percentage
+```{r}
+bw_pct = bw_long %>%
+  group_by(subject) %>%
+  mutate(
+    BW_baseline = BW_kg[time == "Baseline"][1],
+    BW_pct_change = ((BW_kg - BW_baseline) / BW_baseline) * 100) %>%
+  ungroup()
+
+bw_pct %>%
+  filter(time != "Baseline") %>%
+  group_by(time) %>%
+  summarise(
+    n = sum(!is.na(BW_pct_change)),
+    mean_pct = mean(BW_pct_change, na.rm = TRUE),
+    SD = sd(BW_pct_change, na.rm = TRUE),
+    median_pct = median(BW_pct_change, na.rm = TRUE),
+    .groups = "drop")
+```
+

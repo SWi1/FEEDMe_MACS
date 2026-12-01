@@ -1,0 +1,62 @@
+---
+title: "FEEDMe: Prepare Covariate_Data"
+author: "Stephanie M.G. Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+This script loads dietary fiber and anthropometric data and prepares it for downstream analysis and visualization scripts. Importantly, BMI is calculated from height and weight at the initial baseline visit. 
+
+### INPUT
+- **BLOCK_data-2025-05-30-17-05-21-raw-data-and-results.csv**, BLOCK diet files
+- **Data_Anthropometrics Study Visits_FEEDMe_250824_260522_FINAL.xlsx**
+
+### OUTPUT
+- FEEDMe_MACS_Covariates.csv
+
+## SCRIPTS
+Load packages
+```{r}
+library(dplyr); library(readxl)
+```
+
+Load data files
+ - Some renaming involved to match convention of other files
+```{r}
+# fiber data
+diet =read.csv("../data/BLOCK_data-2025-05-30-17-05-21-raw-data-and-results.csv") %>%
+  rename(subject =  RESPONDENTID)   %>%
+  # Filter out non-compliant individuals
+  filter(!subject %in% c(10018, 10024))
+
+# Anthropometrics
+weight = read_xlsx("../data/Data_Anthropometrics Study Visits_FEEDMe_250824_260522_FINAL.xlsx", sheet = 1) %>%
+  rename(subject =  Study_ID) %>%
+  mutate(subject = as.integer(subject))
+```
+
+Prepare covariate data
+```{r}
+diet_minimal = diet %>%
+  select(c(subject, DT_KCAL, DT_FIBE, DT_FIBER_INSOL, DT_FIBER_SOL,SUP_FIBER)) %>%
+  # Standardize to 1000 kcal
+  mutate(DT_FIBE_per1000kcal =  (DT_FIBE/DT_KCAL) * 1000,
+         DT_FIBER_SOL_per1000kcal =  (DT_FIBER_SOL/DT_KCAL) * 1000,
+         DT_FIBER_INSOL_per1000kcal =  (DT_FIBER_INSOL/DT_KCAL) * 1000)
+
+covar = weight %>%
+  # Calculate BMI
+  mutate(weight_D15_kg = Weight_D15_lbs * 0.453592,
+         height_D15_m = Height_D1 * 0.0254,
+         bmi = weight_D15_kg / height_D15_m^2) %>%
+  # Retain specific information 
+  select(c(subject, bmi)) %>%
+  # merge with FFQ
+  left_join(diet_minimal, by = "subject")
+```
+
+Write this file out
+```{r}
+write.csv(covar, '../data/FEEDMe_MACS_Covariates.csv', row.names = FALSE)
+```

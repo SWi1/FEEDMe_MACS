@@ -1,0 +1,157 @@
+---
+title: "FEEDMe Fecal Monosaccharides NMDS"
+author: "Stephanie Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+Generates an ordination figure examining changes in fecal MACS profiles over time. Also performs PERMANOVA to confirm if compositional changes differ by time. 
+
+## INPUT
+- **FEEDMe_MACS_formatted_Feb_2026.xlsx**: Various Formats of fecal MACS data
+  1. All Replicates - long
+  2. Replicates Avg - long
+  3. Replicates Avg - Wide
+  4. Changes - long
+
+## OUTPUT
+- **NMDS_Fecal_MACS.png** - individual figure
+- **NMDS_Fecal_MACS.rds** - For combining into multi-panel figure
+
+Load packages
+```{r}
+library(dplyr); library(tidyr); library(tibble); library(vegan); library(readxl)
+library(ggplot2); library(ggrepel)
+```
+
+Load data
+```{r}
+# fecal data
+macs = read_xlsx("../data/FEEDMe_MACS_formatted_Feb_2026.xlsx", sheet = 2)
+
+# covariate data
+covar = read.csv("../data/FEEDMe_MACS_Covariates.csv")
+
+# Time colors
+time_cols = c(
+  Baseline = "#EABE7B",
+  Intervention = "#659B5E",
+  Followup = "#744253")
+```
+
+
+## Make compound data wide
+```{r}
+# Use total_low as example
+macs_wide = macs %>%
+  # Filter out non-compliant individuals
+  filter(!subject %in% c(10018, 10024)) %>%
+  # Keep relevant columns so pivot occurs correctly
+  dplyr::select(c(subject, time, Compound, mean_conc_final)) %>%
+  pivot_wider(names_from = Compound, values_from = mean_conc_final, values_fill = 0) %>%
+  # Create a unique sample ID for NMDS
+  mutate(sample_id = paste(subject, time, sep = "_")) 
+
+# Prepare the matrix
+macs_wide_formatted = macs_wide %>%
+  dplyr::select(-c(subject, time)) %>%
+  # Has missing values,
+  # Now removed since 10008 has been rerun
+  # filter(!sample_id %in% c("10008_Baseline")) %>%
+  column_to_rownames("sample_id")
+```
+
+## Run NMDS
+```{r}
+set.seed(823)
+nmds = metaMDS(macs_wide_formatted, distance = "bray", k = 2, trymax = 100)
+nmds_scores = scores(nmds)  # extract NMDS coordinates
+```
+
+Extract data for plotting
+```{r}
+plot_data = as.data.frame(nmds_scores$sites) %>%
+  mutate(sample_id = rownames(.)) %>%
+  separate(sample_id, into = c("subject", "Time"), sep = "_") %>%
+  mutate(Time = factor(Time, levels = c("Baseline", "Intervention", "Followup"))) %>%
+  arrange(subject, Time)
+```
+
+
+Create centroids for each time point at the first two dimensions.
+```{r}
+centroids = plot_data %>%
+  group_by(Time) %>%
+  summarize(
+    NMDS1 = mean(NMDS1, na.rm = TRUE),
+    NMDS2 = mean(NMDS2, na.rm = TRUE),
+    .groups = "drop") %>%
+  arrange(Time) %>%
+  mutate(
+    next_NMDS1 = lead(NMDS1),
+    next_NMDS2 = lead(NMDS2))
+```
+
+Plot Annotation for PERMANOVA - Do fecal monosaccharide profiles differ by time?
+```{r}
+permanova = adonis2(macs_wide_formatted ~ time, data = macs_wide,
+        strata = macs_wide$subject, method = "bray", by = "margin")
+
+r2 = permanova$R2[1]
+pval = permanova$`Pr(>F)`[1]
+
+annotation_text = paste0(
+  "PERMANOVA: R² = ", round(r2, 2),
+  ", p = ", round(pval, 3))
+```
+
+PERMANOVA - do findings still hold after accounting for fiber and BMI
+```{r}
+# merge macs data with cov
+macs_wide_covar = left_join(macs_wide, covar, by = "subject")
+
+permanova_adj = adonis2(macs_wide_formatted ~ time + DT_FIBE_per1000kcal + bmi, 
+                        data = macs_wide_covar,
+                        strata = macs_wide$subject, 
+                        method = "bray", by = "margin")
+```
+
+### PLOT
+```{r}
+# NMDS plot with centroids
+nmds_centroids = ggplot(plot_data, aes(x = NMDS1, y = NMDS2, color = Time))+
+  #  smaller, transparent points for individual samples
+  geom_point(size = 3, alpha = 0.4) +  
+  # larger full color points for time centroids
+  geom_point(data = centroids, size = 6, shape = 21, fill = "white", stroke = 1.5) +  
+  # Lines to connect centroids
+  geom_segment(
+    data = centroids,
+    aes(xend = next_NMDS1, yend = next_NMDS2),
+    arrow = arrow(length = unit(0.3, "cm"), type = "closed"),
+    color = "black",
+    linewidth = 1) +
+  # Annotation for PERMANOVA results
+  annotate("text",
+    x = -Inf, y = Inf,
+    label = annotation_text,
+    hjust = -0.1, vjust = 2, size = 4) +
+  # Plot Labels
+  labs(x = "NMDS1", y = "NMDS2", title = "A)") +
+  
+  # Thematic Adjustments
+  theme_bw() +
+  scale_color_manual(values = time_cols) +
+  theme(legend.position = "right",
+    plot.title.position = "plot",
+    # Adjusts all plot text
+    text = element_text(size = 12, family = "Helvetica"))
+```
+
+Export NMDS
+```{r}
+ggsave(nmds_centroids, filename = paste0("../images/NMDS_Fecal_MACS.png"),
+       dpi = 300, units = "in", width = 6.5, height = 4)
+saveRDS(nmds_centroids, "../images/NMDS_Fecal_MACS.rds")
+```

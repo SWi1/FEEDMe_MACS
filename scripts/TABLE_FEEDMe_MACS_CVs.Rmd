@@ -1,0 +1,72 @@
+---
+title: "FEEDME MACS CV Table"
+author: "Stephanie Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+This script generates a summary table of CVs for each compound including overall CV, then by time (baseline, intervention, follow-up)
+
+### INPUTS
+- **FEEDMe_MACS_formatted_Feb_2026.xlsx**: Various Formats of fecal MACS data
+    1. All Replicates - long
+    2. Replicates Avg - long
+    3. Replicates Avg - Wide
+    4. Changes - long
+ 
+### OUTPUTS
+- **fecal_MACS_CV_table.csv**: Publication ready table of CVs from fecal MACS data
+
+## SCRIPTS
+load packages
+```{r message = FALSE, warning = FALSE}
+library(dplyr); library(readxl)
+```
+
+Load data
+```{r}
+# Compute maximum mean_conc_final per compound
+data =  read_xlsx("../data/FEEDMe_MACS_formatted_Feb_2026.xlsx", sheet = 2) %>%
+   # Filter out non-compliant individuals
+  filter(!subject %in% c(10018, 10024)) %>%
+  # Reorder Time
+  mutate(time = factor(time, levels = c("Baseline", "Intervention", "Followup")))
+```
+
+## Overall CV
+```{r}
+cv_overall = data %>%
+  group_by(Compound) %>%
+  # Create summary and format for publication table
+  summarise(
+    Overall = paste0(
+      round(mean(cv_final, na.rm = TRUE), 1)," ± ",
+      round(sd(cv_final, na.rm = TRUE), 1)),
+    .groups = "drop")
+```
+
+### CV by timepoint
+```{r}
+cv_by_time = data %>%
+  group_by(Compound, time) %>%
+  summarise(
+    CV = paste0(
+      round(mean(cv_final, na.rm = TRUE), 1),
+      " ± ",
+      round(sd(cv_final, na.rm = TRUE), 1)),
+    .groups = "drop") %>%
+  tidyr::pivot_wider(
+    names_from = time,
+    values_from = CV)
+```
+
+### Merge CV dataframes
+```{r}
+merge = left_join(cv_overall, cv_by_time) %>%
+  # Sort the rows by overall CV, from high to low
+  arrange(desc(as.numeric(sub(" ±.*", "", Overall))))
+
+write.csv(merge, '../output/fecal_MACS_CV_table.csv', row.names = FALSE)
+```
+

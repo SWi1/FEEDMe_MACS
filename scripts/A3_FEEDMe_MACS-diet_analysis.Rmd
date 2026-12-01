@@ -1,0 +1,277 @@
+---
+title: "FEEDMe: Dietary Prediction of Fecal Arabinose"
+author: "Stephanie Wilson"
+date: "October 2026"
+output: html_document
+---
+
+## SUMMARY
+This script assesses whether single-day, two-day, or multi-day arabinose or fiber intake predicts  fecal MACS in the intervention sample. This creates six separate linear models, each account for baseline fecal arabinose, baseline BMI, and baseline habitual fiber intake (FFQ). Model figures are generated for main text.
+
+### INPUT
+- **FEEDMe_MACS_formatted_Feb_2026.xlsx**: Various Formats of fecal MACS data
+  1. All Replicates - long
+  2. Replicates Avg - long
+  3. Replicates Avg - Wide
+  4. Changes - long
+- **FEEDME_PIP_Nutrient_Intakes.xlsx** - PIP Intake data
+  sheet 1 = total arabinose intake
+  sheet 4 = nutrient intakes (derived from product nutrition labels)
+-**FEEDMe_MACS_Covariates.csv**: Contains our two primary study covariates, BMI and habitual fiber intake from food frequency questionnaires.
+
+### OUTPUT
+- **Diet_Comparison_LMs.jpg** - Multi-panel figure highlighting results from LMs, for publication. 
+
+## SCRIPTS
+load packages
+```{r message = FALSE}
+library(tidyverse); 
+library(readxl); library(rstatix); library(bestNormalize); library(lubridate);
+library(ggrepel); library(ggpubr); library(ggh4x)
+```
+
+load and prepare data
+```{r}
+total_arabinose =  read_xlsx("../data/FEEDME_PIP_Nutrient_Intakes.xlsx", sheet =1) %>%
+  mutate('Arabinose intake (% of total target)'= total_arabinose_consumed_low/arabinose_target_100 *100) %>%
+  select(c(SID, 'Arabinose intake (% of total target)')) %>%
+  rename(subject = SID)
+
+daily_nutrients = read_xlsx("../data/FEEDME_PIP_Nutrient_Intakes.xlsx", sheet =4)  %>%
+  rename(subject = SID) %>%
+    # Filter out non-compliant individuals
+  filter(!subject %in% c(10018, 10024))
+
+macs = read_xlsx("../data/FEEDMe_MACS_formatted_Feb_2026.xlsx", sheet = 3) %>%
+  filter(Compound == "Arabinose") %>%
+  rename(fecal_int_arabinose =Intervention,
+         fecal_base_arabinose = Baseline) %>%
+  select(c(subject, fecal_base_arabinose, fecal_int_arabinose)) 
+
+# Load covariate data
+covar = read.csv("../data/FEEDMe_MACS_Covariates.csv") 
+```
+
+### Format Dietary Data 
+Create nutrition Summaries
+```{r}
+total_intervention_fiber = daily_nutrients %>%
+  filter(nutrient == "Dietary fiber (g)", day_in_intervention > 0) %>%
+  group_by(subject) %>%
+  summarize('Fiber intake (g), Total' = sum(total_low_range, na.rm = TRUE),
+    .groups = "drop")
+
+total_intervention_intakes = left_join(total_intervention_fiber, total_arabinose) %>%
+  # Pivot long to merge later on
+  pivot_longer(
+    cols = -subject,
+    names_to = "nutrient",
+    values_to = "intake")
+```
+
+
+### Isolate specific intervention day of intake
+intake on the day before the intervention period stool sample collection, and intake occuring in the two days before the intervention period stool collection
+```{r message = FALSE}
+last_day = daily_nutrients %>%
+  filter(nutrient %in% c("Amount of Arabinose consumed (mg)", "Dietary fiber (g)")) %>%
+  group_by(subject) %>%
+  filter(day_in_intervention == intervention_length_days) %>%
+  ungroup() %>%
+  group_by(subject, nutrient) %>%
+  summarise(intake = sum(total_low_range, na.rm = TRUE)) %>%
+  # Clean the data for publishing
+  mutate(intake = if_else(nutrient == "Amount of Arabinose consumed (mg)",
+      ((intake / 1000)/6)*100, intake), # Intake target is 6 grams
+      nutrient = fct_recode(nutrient,
+      "Arabinose intake (% of 1-day target)" = "Amount of Arabinose consumed (mg)",
+      "Fiber intake (g), recent 1-day" ="Dietary fiber (g)")) 
+
+last_two_days = daily_nutrients %>%
+  filter(nutrient %in% c("Amount of Arabinose consumed (mg)", "Dietary fiber (g)")) %>%
+  group_by(subject) %>%
+  filter(day_in_intervention %in% c(intervention_length_days, intervention_length_days -1)) %>%
+  ungroup() %>%
+  group_by(subject, nutrient) %>% 
+  summarise(intake = sum(total_low_range, na.rm = TRUE)) %>%
+  # Clean the data for publishing
+  mutate(intake = if_else(nutrient == "Amount of Arabinose consumed (mg)",
+      ((intake / 1000)/12)*100, intake), # Intake target is 12 grams
+      nutrient = fct_recode(nutrient,
+      "Arabinose intake (% of 2-day target)" = "Amount of Arabinose consumed (mg)",
+      "Fiber intake (g), recent 2-day" ="Dietary fiber (g)")) 
+```
+
+Merge the datasets
+```{r message = FALSE}
+merge = bind_rows(total_intervention_intakes, last_day, last_two_days) %>%
+  # Add intervention totals
+  left_join(macs) %>%
+  # merge demographic covariates
+  left_join(covar)
+```
+
+
+### Linear Model Loop
+```{r}
+# Fit one model per nutrient (diet variable)
+models = merge %>%
+  group_by(nutrient) %>%
+  nest() %>%
+  mutate(model = map(data,~ lm(log(fecal_int_arabinose + 1) ~intake + fecal_base_arabinose + bmi + DT_FIBE_per1000kcal, data = .x)),
+    p_value = map_dbl(model, ~ tidy(.x) %>%
+  filter(term == "intake") %>%
+  pull(p.value)) %>%
+  {if_else(. < 0.05, round(., 3), round(., 2))},
+    r_squared = map_dbl(model, ~ broom::glance(.x)$r.squared),
+    # Add predicted values based off the lm
+    predictions = map2(model, data, ~ {
+      new_data = tibble(
+        intake = seq(min(.y$intake, na.rm = TRUE), max(.y$intake, na.rm = TRUE),
+          length.out = 100),
+        fecal_base_arabinose = median(.y$fecal_base_arabinose, na.rm = TRUE),
+        bmi = median(.y$bmi, na.rm = TRUE),
+        DT_FIBE_per1000kcal = median(.y$DT_FIBE_per1000kcal, na.rm = TRUE))
+
+      bind_cols(
+        new_data,
+        as_tibble(predict(
+          .x,
+          newdata = new_data,
+          interval = "confidence"
+        ))
+      )
+    })
+  )
+```
+
+### Prepare predictions and statistical annotations from each model
+```{r}
+predictions = models %>%
+  select(nutrient, predictions) %>%
+  unnest(predictions)
+
+annotations = models %>%
+  transmute(nutrient, label = paste0(
+      "p = ", format.pval(p_value, digits = 3, eps = 0.001),
+      "\nR² = ", round(r_squared, 2)))
+```
+
+### Create Plots
+First create function to generate effect plot for each model
+```{r}
+make_plot = function(nutrient_name) {
+  ggplot() +
+    geom_point(data = filter(merge, nutrient == nutrient_name),
+      aes(x = intake, y = log(fecal_int_arabinose + 1)),
+      alpha = 0.6) +
+    
+    # Add CI
+    geom_ribbon(data = filter(predictions, nutrient == nutrient_name),
+      aes(x = intake, ymin = lwr, ymax = upr),
+      alpha = 0.2) +
+    
+    # Add predicted slope
+    geom_line(data = filter(predictions, nutrient == nutrient_name),
+      aes(x = intake, y = fit),
+      linewidth = 0.9) +
+    
+    # Add model annotations, p-value for diet variable, R2 for model
+    geom_text(data = filter(annotations, nutrient == nutrient_name),
+      aes(x = -Inf, y = Inf, label = label),
+      hjust = -0.1, vjust = 1.3,
+      inherit.aes = FALSE) +
+
+    labs(x = nutrient_name,
+         y = "Fecal arabinose (ln x + 1)") +
+    
+    # Adjust white space
+    scale_y_continuous(
+      expand = expansion(mult = c(0.05, 0.05))) +
+    
+    theme_bw() +
+    theme(text = element_text(size = 12, family = "Helvetica"))
+} 
+```
+
+Create individual plots to allow for custom annotation of multi-day arabinose intake, then merge into multipanel
+```{r}
+# establish diet factor list
+nutrients = unique(merge$nutrient)
+
+# Apply function to create plot
+model_plots = map(nutrients, make_plot)
+
+# Let's custom edit one to highlight our main finding
+# 1-dat intakes
+recent_arabinose = model_plots[[3]]
+recent_fiber = model_plots[[4]] 
+
+# 2-day intakes
+recent_2d_arabinose = model_plots[[5]]
+recent_2d_fiber = model_plots[[6]] 
+
+# First Update the text annotation to be bold
+model_plots[[2]]$layers[[4]]$aes_params$fontface <- "bold"
+total_arabinose = model_plots[[2]] 
+total_fiber = model_plots[[1]] 
+
+# Merge
+ggarrange(recent_arabinose, recent_fiber,
+          recent_2d_arabinose, recent_2d_fiber,
+          total_arabinose, total_fiber,
+
+          ncol = 2, nrow = 3,
+          align = "hv", labels = c("A", "B", "C", "D", "E", "F"))
+
+#Export
+ggsave(filename = "../images/Diet_Comparison_LMs.jpg", dpi = 300, 
+       units = "in", width = 6.5, height = 8.5)
+```
+
+Model plots but faceted to reduce repetition
+```{r}
+model_plots = ggplot() +
+  geom_point(data = merge, aes(x = intake, y = log(fecal_int_arabinose + 1)),
+    alpha = 0.6) +
+
+  geom_ribbon(data = predictions,
+    aes(x = intake, ymin = lwr, ymax = upr,
+        fill = nutrient == "Arabinose intake (% of total target)"),
+    alpha = 0.2) +
+
+  geom_line(data = predictions,
+    aes(x = intake, y = fit,
+        colour = nutrient == "Arabinose intake (% of total target)"),
+    linewidth = 0.9) +
+  # Add model annotations
+  geom_text(data = annotations, aes(x = -Inf, y = Inf, label = label),
+    hjust = -0.1, vjust = 1.3, inherit.aes = FALSE) +
+  # Split by diet variable
+  facet_wrap(~ nutrient, scales = "free_x") +
+  # Highlight significant finding
+  scale_colour_manual(
+    values = c("FALSE" = "black", "TRUE" = "red"),
+    guide = "none") +
+  scale_fill_manual(
+    values = c("FALSE" = "black", "TRUE" = "red"),
+    guide = "none"  ) +
+  labs(x = "Nutrient intake",
+       y = "Log(Fecal arabinose (mg/mg) + 1)") +
+  # Style formatting
+  theme_bw() +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  theme(text = element_text(size = 12, family = "Helvetica"))
+```
+
+diagnostics
+```{r}
+diagnostics_1d = models_1d %>%
+  select(nutrient, data, model) %>%
+  mutate(
+    diagnostics = map2(model, data, ~
+      broom::augment(.x, data = .y) %>%
+        mutate(row_id = row_number()))) %>%
+  select(nutrient, diagnostics) %>%
+  unnest(diagnostics)
+```

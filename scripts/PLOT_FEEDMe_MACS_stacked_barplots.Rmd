@@ -1,0 +1,181 @@
+---
+title: "FEEDMe Total Fecal Monosaccharide Barplots"
+author: "Stephanie Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+Generates a stacked barplot of the 14 fecal MACS across participants for each period of time. This script does this both as concentrations (mg/mg) and as relative abundance.
+
+## INPUT
+- **FEEDMe_MACS_formatted_Feb_2026.xlsx**: Various Formats of fecal MACS data
+  1. All Replicates - long
+  2. Replicates Avg - long
+  3. Replicates Avg - Wide
+  4. Changes - long
+
+## OUTPUT
+- **Total_MACS_Barplo_CONC.jpg**
+- **Total_MACS_Barplo_RELABUND.jpg**
+
+Load packages
+```{r}
+library(dplyr); library(tidyr); library(tibble); library(readxl)
+library(ggplot2); library(ggpubr)
+```
+
+Load data
+```{r}
+# fecal data
+macs = read_xlsx("../data/FEEDMe_MACS_formatted_Feb_2026.xlsx", sheet = 2)
+```
+
+### Prepare Plot data
+Create subject order from highest to lowest total MACS concentrations
+```{r}
+subject_order = macs %>%
+  filter(time == "Intervention") %>%
+  group_by(subject) %>%
+  mutate(subject_total = sum(mean_conc_final, na.rm = TRUE)) %>%
+  distinct(subject, subject_total) %>%
+  arrange(-subject_total) 
+```
+
+```{r}
+macs_plot_data = macs %>%
+  mutate(subject = factor(subject, levels = subject_order$subject),
+         time = factor(time, levels = c("Baseline", "Intervention", "Followup")))
+
+median_data = macs_plot_data %>%
+  group_by(time, subject) %>%
+  summarise(subject_total = sum(mean_conc_final, na.rm = TRUE),
+            .groups = "drop") %>%
+  group_by(time) %>%
+  summarise(median_total = median(subject_total, na.rm = TRUE),
+            .groups = "drop")
+
+facet_labels = macs_plot_data %>%
+  distinct(time) %>%
+  mutate(label = time, x = -Inf, y = Inf)
+```
+
+Establish colors
+```{r}
+macs_colors = c(
+  Fucose     = "#BC2D0F",
+  Rhamnose   = "#A02C59",
+  GlcA       = "#8B4C3A",
+  GalA       = "#566B30",
+  GlcNAc     = "#FDD07D",
+  GalNAc     = "#5E9EA0",
+  Mannose    = "#CB6938",
+  Allose     = "#CB6938",
+  Ribose     = "#F98171",
+  Glucose    = "#5294DE",
+  Arabinose  = "#EF6042",
+  Xylose     = "#1C2C5F",
+  Galactose  = "#4D5383",
+  Fructose   = "#6A8B20")
+```
+
+Create MACS concentration stacked barplot
+```{r}
+conc_plot = ggplot(macs_plot_data,
+       aes(x = subject, y = mean_conc_final, fill = Compound)) +
+  geom_col() +
+  scale_fill_manual(values = macs_colors) +
+  facet_wrap(~time, ncol = 1, scales = "fixed") +
+  geom_text(data = facet_labels,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.1,
+    vjust = 1.5,
+    fontface = "bold",
+    size = 4) +
+  # Add median line for total MACS concentration
+  geom_hline(data = median_data,
+           aes(yintercept = median_total),
+           linetype = "dashed",
+           color = "black",
+           linewidth = 0.6) +
+  # Add median as text
+  geom_text(data = median_data,
+          aes(x = Inf, y = median_total,
+              label = paste0("Median = ", round(median_total, 2))),
+          hjust = 1.1,
+          vjust = -0.5,
+          size = 3.5,
+          inherit.aes = FALSE)+
+  labs(
+    x = "Subject",
+    y = "Concentration (mg/mg)",
+    fill = "Compound") +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
+    text = element_text(size = 12, family = "Helvetica"),
+    legend.position = "bottom",
+    # left align facet label
+     strip.text = element_blank(),
+    strip.background = element_blank()) +
+    # Expand so our label has room
+    scale_y_continuous(expand = expansion(mult = c(0, 0.15)))
+
+ggsave(conc_plot, filename ="../images/Total_MACS_Barplot_CONC.jpg",
+       dpi = 300, units = "in", width = 6.5, height = 7)
+```
+
+
+### MACS as relative abundance
+
+Lets prepare relative abundance data first
+```{r}
+macs_relative = macs %>%
+   group_by(subject, time) %>%
+  mutate(
+    total_concentration = sum(mean_conc_final, na.rm = TRUE),
+    relative_abundance = mean_conc_final / total_concentration) %>%
+  ungroup()
+```
+
+Make sure we have relevant plot data and formatted correctly for plotting
+```{r}
+# Maintain order as concentration (mg/mg) plots
+subject_levels = subject_order$subject
+
+# Create the plot data with some formatting added
+macs_relative_plot_data = macs_relative %>%
+  mutate(subject = factor(subject, levels = subject_levels),
+          time = factor(time, levels = c("Baseline", "Intervention", "Followup"),
+                         labels = c("A", "B", "C")))
+```
+
+Relative abundance plot
+```{r}
+relabund_plot = ggplot(macs_relative_plot_data,
+       aes(x = subject, y = relative_abundance, fill = Compound)) +
+  geom_col() +
+  scale_fill_manual(values = macs_colors) +
+  facet_wrap(~time, ncol = 1, scales = "fixed") +
+  labs(
+    x = "Subject",
+    y = "Relative Abundance",
+    fill = "Compound") +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
+    text = element_text(size = 12, family = "Helvetica"),
+    legend.position = "bottom",
+    # left align facet label
+    strip.text = element_text(hjust = 0, face = "bold"),
+    strip.background = element_blank()) +
+    scale_y_continuous(
+    breaks = seq(0, 1, by = 0.2),
+    labels = scales::percent,
+    expand = c(0, 0))
+
+ggsave(relabund_plot, filename ="../images/Total_MACS_Barplo_RELABUND.jpg",
+       dpi = 300, units = "in", width = 6.5, height = 7)
+```
+

@@ -47,4 +47,19 @@ This repository contains scripts for the analysis of fecal monosaccharides from 
 
 ## Suggested Order of Scripts
 
-Section coming soon. 
+### Data Preparation
+- **A0_FEEDMe_Covariate_Prep.Rmd**, loads FFQ and anthropometric data and prepares it for downstream analysis and visualization scripts.	
+
+### Monosaccharide Analyses
+
+- **A1_FEEDMe_MACS_NMDS.Rmd**, Generates an ordination figure examining changes in fecal MACS profiles over time and performs PERMANOVA to confirm if compositional changes differ by time. 			
+- **A2_FEEDMe_MACS_lme.Rmd**, Performs mixed effects model to examine if fecal monosaccharides change statistically over time and creates model visualizations		
+- **A3_FEEDMe_MACS-diet_analysis.Rmd**, Assesses whether single-day, two-day, or multi-day arabinose or fiber intake predicts  fecal MACS in the intervention sample.	
+
+### Data Visualizations
+
+- **PLOT_FEEDMe_Compliance.Rmd**, Creates multi-panel plot to show A) total arabinose intake ranges during the intervention in comparison to target ranges and B) Contribution of study food groups to total arabinose intake.
+- **PLOT_FEEDMe_MACS_stacked_barplots.Rmd**, Generates a stacked barplot of the 14 fecal MACS across participants for each period of time. This script does this both as concentrations (mg/mg) and as relative abundance.
+- **PLOT_FEEDMe_Weight.Rmd**, loads anthropometric data and creates the supplementary plot of weight changes over time. 
+- **TABLE_FEEDMe_MACS_CVs.Rmd**, generates a summary table of CVs for each compound including overall CV, then by study period
+

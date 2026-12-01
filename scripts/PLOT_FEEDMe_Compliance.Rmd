@@ -1,0 +1,180 @@
+---
+title: "FEEDMe Compliance"
+author: "Stephanie Wilson"
+date: "November 2026"
+output: html_document
+---
+
+## SUMMARY
+Create multi-panel plot to show A) total arabinose intake ranges during the intervention in comparison to target ranges and B) Contribution of study foods to total arabinose intake.
+
+### INPUT
+**FEEDME_PIP_Nutrient_Intakes.xlsx**
+-   arabinose_total, total arabinose intakes over entire intervention period for each participant
+-   arabinose_day, total arabinose intakes by day during intervention for each participant
+-   nutrient_day, total Nutrient per Day for each participant
+-   food_nutrient_day, total Nutrient per Food and Day for each participant
+
+### OUTPUT
+- **Compliance_Multipanel.jpg**, publication ready figure, would benefit from annotation for uncompliant individuals
+
+## SCRIPTS
+Load packages
+```{r message = FALSE; warning = FALSE}
+library(dplyr); library(forcats); library(ggplot2); library(readxl); library(ggpubr)
+```
+
+Load Data
+```{r}
+arabinose_total= read_xlsx("../data/FEEDME_PIP_Nutrient_Intakes.xlsx", sheet = 1) %>%
+  # Order 
+  mutate(SID_ordered = fct_reorder(as.character(SID),
+                                   -total_arabinose_consumed_high)) 
+
+arabinose_total_compliant =  arabinose_total %>%
+# Remove individuals who are not compliant
+  filter(!SID %in% c(10024, 10018)) 
+
+# Fine-level study food nutrient intake data
+# We will filter for arabinose 
+nutrient_food_day = read_xlsx("../data/FEEDME_PIP_Nutrient_Intakes.xlsx", sheet = 5) %>%
+   # Remove individuals who are not compliant
+  filter(!SID %in% c(10024, 10018)) %>%
+  rename(food_low_range = total_low_range,
+         food_high_range = total_high_range)
+
+# Contains study group classifications
+food_abbreviations = read_xlsx('../data/FEEDMe_WWEIA_Codes.xlsx') %>% 
+  select(c(reported_food, study_group)) %>%
+  filter(!reported_food == "NA") 
+```
+
+### A) Total Arabinose Intake relative to Target
+```{r}
+dumbbell_plot = ggplot(arabinose_total,
+       aes(y = SID_ordered)) +
+
+  # Target Range (gray bar)
+  geom_segment(aes(x = arabinose_target_75/1000, xend = arabinose_target_100/1000,
+                   yend = fct_reorder(as.character(SID), -total_arabinose_consumed_high/1000),
+                   color = "Target Range (75–100%)"),
+               alpha = 0.4, linewidth = 3) +
+
+  # Intake Range Line (black, no legend)
+  geom_segment(aes(x = total_arabinose_consumed_low/1000, 
+                   xend = total_arabinose_consumed_high/1000,
+                   yend = fct_reorder(as.character(SID), -total_arabinose_consumed_high/1000)),
+               color = "black", linewidth = 0.8) +
+
+  # Low (blue) point, High (red) point
+  geom_point(aes(x = total_arabinose_consumed_low/1000, color = "Low"), size = 3) +
+  geom_point(aes(x = total_arabinose_consumed_high/1000, color = "High"), size = 3) +
+  
+  # Single scale_color_manual for all mapped elements
+  scale_color_manual(
+    name = "Legend",
+    values = c(
+      "Low" = "steelblue",
+      "High" = "firebrick",
+      "Target Range (75–100%)" = "gray50")) +
+  labs(x = "Total arabinose intake (g)",
+       y = "Participant",
+       title = "A)") +
+  
+  # Show y-scale as percentages
+  scale_x_continuous(labels = scales::label_number(accuracy = 1)) +
+  # Organization of legend objects
+  guides(color = guide_legend(nrow = 1, byrow = TRUE)) +
+  theme_bw() +
+  theme(
+    text = element_text(size = 12),
+    # Remove subject numbers 
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    # Title Placement
+    plot.title.position = "plot",
+    plot.title = element_text(size = 12, face = "bold"),
+    # Custom Legend Positioning
+    legend.position = "inside",
+    legend.position.inside = c(0.98, 0.98),
+    legend.justification = c("right", "top"),
+    legend.background = element_rect(fill = "white", color = "black", 
+                                     linewidth = 0.5), legend.spacing.x = unit(0.1, "cm"),
+    legend.key.width = unit(0.4, "cm"),
+    legend.key.height = unit(0.4, "cm")) + 
+  coord_flip()
+```
+
+### B) Study Food Group Contribution to Total Arabinose Intake
+
+First, calculate group intakes
+```{r}
+arabinose_group = nutrient_food_day %>%
+  filter(nutrient == "Amount of Arabinose consumed (mg)") %>%
+  # Filter everything between Day 16 and their second stool sample
+  filter(day_in_intervention > 0 & day_in_intervention <= intervention_length_days) %>% 
+  left_join(food_abbreviations) %>%
+  filter(!is.na(study_group)) %>%
+  group_by(SID, study_group) %>%
+  # Calculate reported arabinose intake ranges
+  mutate(group_low_range = sum(food_low_range, na.rm = TRUE),
+         group_high_range = sum(food_high_range, na.rm = TRUE)) %>%
+  ungroup()%>%
+  distinct(SID, study_group, .keep_all = TRUE) %>%
+  select(-c(reported_food, day_in_intervention, study_day, nutrient)) %>%
+  # Add in intervention total arabinose intakes 
+  left_join(arabinose_total_compliant) %>%
+  # Calculate percent the group contributes to total arabinose intake
+  mutate(group_low_percent = group_low_range/total_arabinose_consumed_low,
+         group_high_percent = group_high_range/total_arabinose_consumed_high) %>%
+  # Simplify columns
+  select(c(SID, intervention_length_days, compliance, study_group,
+           group_low_range, group_low_percent, total_arabinose_consumed_low,
+           group_high_range, group_high_percent, total_arabinose_consumed_high))
+```
+
+Then Calculate Averages for each Study Group
+```{r}
+group_average = arabinose_group %>%
+  group_by(study_group) %>%
+  summarise(
+    mean_high = mean(group_high_percent, na.rm = TRUE),
+    sd_high   = sd(group_high_percent , na.rm = TRUE),
+    mean_low  = mean(group_low_percent , na.rm = TRUE),
+    sd_low    = sd(group_low_percent, na.rm = TRUE))
+```
+
+Create plot
+```{r}
+# Scatter plot of raw values
+group_plot = ggplot(arabinose_group, 
+                          aes(x = fct_reorder(study_group, group_low_percent, .desc = TRUE), 
+                               y = group_low_percent)) +
+  geom_jitter(width = 0.2, height = 0, alpha = 0.5, color = "gray50") +  # raw points
+  # Overlay mean from food group
+  geom_point(
+    data = group_average, 
+    aes(x = fct_reorder(study_group, mean_low, .desc = TRUE), y = mean_low),
+    color = "black", size = 4) +
+  # add error bars for SD
+  geom_errorbar(data = group_average, aes(x = fct_reorder(study_group, mean_low, .desc = TRUE), 
+                                          ymin = mean_low - sd_low, ymax = mean_low + sd_low),
+                width = 0.2, color = "black", inherit.aes = FALSE) +
+  labs(x = NULL,
+       y = "Contribution to total\narabinose intake (%)",
+       title = "B)") +
+  theme_bw() +
+  theme(
+    plot.title.position = "plot",
+    plot.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 11),
+    axis.title = element_text(size = 12))+
+  scale_y_continuous(labels = scales::percent)
+```
+
+### Combine into multipanel, Export figure
+```{r}
+merge = ggarrange(dumbbell_plot, group_plot, nrow = 2, heights = c(0.6, 0.4))
+ggsave(plot = merge, '../images/Compliance_Multipanel.jpg', dpi = 300, width = 6.5, height = 7, units = "in")
+```
+
